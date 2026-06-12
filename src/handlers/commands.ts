@@ -8,6 +8,7 @@ import type { Context } from "grammy";
 import { session } from "../session";
 import { WORKING_DIR, ALLOWED_USERS, RESTART_FILE } from "../config";
 import { isAuthorized } from "../security";
+import { buildSessionListKeyboard, pendingRenames } from "./callback";
 
 /**
  * /start - Show welcome message and status.
@@ -33,6 +34,9 @@ export async function handleStart(ctx: Context): Promise<void> {
       `/stop - Stop current query\n` +
       `/status - Show detailed status\n` +
       `/resume - Resume last session\n` +
+      `/pin - Toggle pin on current session\n` +
+      `/rename &lt;title&gt; - Rename current session\n` +
+      `/cancel - Cancel pending rename\n` +
       `/retry - Retry last message\n` +
       `/restart - Restart the bot\n\n` +
       `<b>Tips:</b>\n` +
@@ -177,7 +181,7 @@ export async function handleResume(ctx: Context): Promise<void> {
   }
 
   if (session.isActive) {
-    await ctx.reply("Sessione già attiva. Usa /new per iniziare da capo.");
+    await ctx.reply("会话正在进行中。请使用 /new 开始新会话。");
     return;
   }
 
@@ -185,39 +189,14 @@ export async function handleResume(ctx: Context): Promise<void> {
   const sessions = session.getSessionList();
 
   if (sessions.length === 0) {
-    await ctx.reply("❌ Nessuna sessione salvata.");
+    await ctx.reply("❌ 没有已保存的会话。");
     return;
   }
 
-  // Build inline keyboard with session list
-  const buttons = sessions.map((s) => {
-    // Format date: "18/01 10:30"
-    const date = new Date(s.saved_at);
-    const dateStr = date.toLocaleDateString("it-IT", {
-      day: "2-digit",
-      month: "2-digit",
-    });
-    const timeStr = date.toLocaleTimeString("it-IT", {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    // Truncate title for button (max ~40 chars to fit)
-    const titlePreview =
-      s.title.length > 35 ? s.title.slice(0, 32) + "..." : s.title;
-
-    return [
-      {
-        text: `📅 ${dateStr} ${timeStr} - "${titlePreview}"`,
-        callback_data: `resume:${s.session_id}`,
-      },
-    ];
-  });
-
-  await ctx.reply("📋 <b>Sessioni salvate</b>\n\nSeleziona una sessione da riprendere:", {
+  await ctx.reply("📋 <b>已保存的会话</b>\n\n请选择要恢复的会话:", {
     parse_mode: "HTML",
     reply_markup: {
-      inline_keyboard: buttons,
+      inline_keyboard: buildSessionListKeyboard(sessions),
     },
   });
 }
@@ -299,4 +278,91 @@ export async function handleRetry(ctx: Context): Promise<void> {
   } as Context;
 
   await handleText(fakeCtx);
+}
+
+/**
+ * /rename - Rename the current active session. Usage: /rename <new title>
+ */
+export async function handleRename(ctx: Context): Promise<void> {
+  const userId = ctx.from?.id;
+
+  if (!isAuthorized(userId, ALLOWED_USERS)) {
+    await ctx.reply("Unauthorized.");
+    return;
+  }
+
+  if (!session.sessionId) {
+    await ctx.reply("❌ 没有活跃的会话。使用 /resume 选择已存档的会话进行重命名。");
+    return;
+  }
+
+  // grammy sets ctx.match to the text after the command (string for commands).
+  const rawArg = typeof ctx.match === "string" ? ctx.match : "";
+  const newTitle = rawArg.trim();
+  if (!newTitle) {
+    await ctx.reply("用法：<code>/rename 新标题</code>", { parse_mode: "HTML" });
+    return;
+  }
+
+  const [ok, oldTitle, finalTitle] = session.renameSession(
+    session.sessionId,
+    newTitle
+  );
+
+  if (!ok) {
+    await ctx.reply("❌ 重命名失败：标题无效或当前会话未被存档。");
+    return;
+  }
+
+  await ctx.reply(`✅ 已重命名\n旧: "${oldTitle}"\n新: "${finalTitle}"`);
+}
+
+/**
+ * /cancel - Cancel a pending rename flow (or any future pending action).
+ */
+export async function handleCancel(ctx: Context): Promise<void> {
+  const userId = ctx.from?.id;
+
+  if (!isAuthorized(userId, ALLOWED_USERS)) {
+    await ctx.reply("Unauthorized.");
+    return;
+  }
+
+  if (!userId) return;
+
+  if (pendingRenames.delete(userId)) {
+    await ctx.reply("✅ 已取消重命名。");
+  } else {
+    await ctx.reply("ℹ️ 当前没有待处理的操作。");
+  }
+}
+
+/**
+ * /pin - Toggle pin on current active session.
+ */
+export async function handlePin(ctx: Context): Promise<void> {
+  const userId = ctx.from?.id;
+
+  if (!isAuthorized(userId, ALLOWED_USERS)) {
+    await ctx.reply("Unauthorized.");
+    return;
+  }
+
+  if (!session.sessionId) {
+    await ctx.reply("❌ 没有活跃的会话。请先开始或恢复一个会话。");
+    return;
+  }
+
+  const [success, pinned, title] = session.pinSession(session.sessionId);
+
+  if (!success) {
+    await ctx.reply("❌ 操作失败，会话未找到。");
+    return;
+  }
+
+  if (pinned) {
+    await ctx.reply(`📌 已置顶会话: "${title}"\n该会话不会被自动清理。`);
+  } else {
+    await ctx.reply(`📋 已取消置顶: "${title}"`);
+  }
 }

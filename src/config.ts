@@ -6,6 +6,7 @@
 
 import { homedir } from "os";
 import { resolve, dirname } from "path";
+import { existsSync, readFileSync } from "fs";
 import type { McpServerConfig } from "./types";
 
 // ============== Environment Setup ==============
@@ -88,6 +89,7 @@ export { MCP_SERVERS };
 // Allowed directories for file operations
 const defaultAllowedPaths = [
   WORKING_DIR,
+  `${HOME}/PycharmProjects`,
   `${HOME}/Documents`,
   `${HOME}/Downloads`,
   `${HOME}/Desktop`,
@@ -97,9 +99,9 @@ const defaultAllowedPaths = [
 const allowedPathsStr = process.env.ALLOWED_PATHS || "";
 export const ALLOWED_PATHS: string[] = allowedPathsStr
   ? allowedPathsStr
-      .split(",")
-      .map((p) => p.trim())
-      .filter(Boolean)
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean)
   : defaultAllowedPaths;
 
 // Build safety prompt dynamically from ALLOWED_PATHS
@@ -197,10 +199,25 @@ export const TELEGRAM_SAFE_LIMIT = 4000; // Safe limit with buffer for formattin
 export const STREAMING_THROTTLE_MS = 500; // Throttle streaming updates
 export const BUTTON_LABEL_MAX_LENGTH = 30; // Max chars for inline button labels
 
+// ============== Multi-Instance ==============
+
+export const INSTANCE_ID = process.env.BOT_INSTANCE_ID || "default";
+
+// Ephemeral instance dir: downloads, MCP request files. Lives in /tmp/ because
+// macOS periodically cleans /tmp and these files are disposable.
+export const INSTANCE_TMP = `/tmp/claude-telegram-${INSTANCE_ID}`;
+
+// Persistent instance dir: session history, audit log, restart state.
+// Defaults to <project-root>/data/${INSTANCE_ID} so data survives /tmp cleanup
+// and system reboots. Override with BOT_DATA_DIR env (useful for standalone binary builds).
+const PROJECT_ROOT = resolve(import.meta.dir, "..");
+const DATA_ROOT = process.env.BOT_DATA_DIR || `${PROJECT_ROOT}/data`;
+export const INSTANCE_DATA = `${DATA_ROOT}/${INSTANCE_ID}`;
+
 // ============== Audit Logging ==============
 
 export const AUDIT_LOG_PATH =
-  process.env.AUDIT_LOG_PATH || "/tmp/claude-telegram-audit.log";
+  process.env.AUDIT_LOG_PATH || `${INSTANCE_DATA}/audit.log`;
 export const AUDIT_LOG_JSON =
   (process.env.AUDIT_LOG_JSON || "false").toLowerCase() === "true";
 
@@ -219,15 +236,34 @@ export const RATE_LIMIT_WINDOW = parseInt(
 
 // ============== File Paths ==============
 
-export const SESSION_FILE = "/tmp/claude-telegram-session.json";
-export const RESTART_FILE = "/tmp/claude-telegram-restart.json";
-export const TEMP_DIR = "/tmp/telegram-bot";
+export const SESSION_FILE = `${INSTANCE_DATA}/session.json`;
+export const RESTART_FILE = `${INSTANCE_DATA}/restart.json`;
+export const TEMP_DIR = `${INSTANCE_TMP}/downloads`;
 
 // Temp paths that are always allowed for bot operations
 export const TEMP_PATHS = ["/tmp/", "/private/tmp/", "/var/folders/"];
 
-// Ensure temp directory exists
+// Ensure both persistent and ephemeral instance directories exist
+await Bun.write(`${INSTANCE_DATA}/.keep`, "");
+await Bun.write(`${INSTANCE_TMP}/.keep`, "");
 await Bun.write(`${TEMP_DIR}/.keep`, "");
+
+// One-time migration: older bot versions kept session.json and audit.log in
+// INSTANCE_TMP, which /tmp cleanup silently wipes. If the legacy file is still
+// there and the new one doesn't exist yet, copy it over so history survives.
+for (const [legacy, current] of [
+  [`${INSTANCE_TMP}/session.json`, SESSION_FILE],
+  [`${INSTANCE_TMP}/audit.log`, AUDIT_LOG_PATH],
+] as const) {
+  if (!existsSync(current) && existsSync(legacy)) {
+    try {
+      await Bun.write(current, readFileSync(legacy));
+      console.log(`Migrated ${legacy} → ${current}`);
+    } catch (err) {
+      console.warn(`Failed to migrate ${legacy}: ${err}`);
+    }
+  }
+}
 
 // ============== Validation ==============
 

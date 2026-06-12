@@ -8,6 +8,9 @@ export {
   handleStop,
   handleStatus,
   handleResume,
+  handlePin,
+  handleRename,
+  handleCancel,
   handleRestart,
   handleRetry,
 } from "./commands";

@@ -13,6 +13,7 @@ import {
   startTypingIndicator,
 } from "../utils";
 import { StreamingState, createStatusCallback } from "./streaming";
+import { buildSessionListKeyboard, pendingRenames } from "./callback";
 
 /**
  * Handle incoming text messages.
@@ -31,6 +32,37 @@ export async function handleText(ctx: Context): Promise<void> {
   if (!isAuthorized(userId, ALLOWED_USERS)) {
     await ctx.reply("Unauthorized. Contact the bot owner for access.");
     return;
+  }
+
+  // 1b. Consume pending rename if any — triggered by "✏️ 重命名" button in /resume list.
+  const pending = pendingRenames.get(userId);
+  if (pending) {
+    if (Date.now() > pending.expireAt) {
+      pendingRenames.delete(userId);
+      // Fall through to normal handling; the stale prompt message stays as-is.
+    } else {
+      pendingRenames.delete(userId);
+      const [ok, , finalTitle] = session.renameSession(pending.sessionId, message);
+      if (!ok) {
+        await ctx.reply("❌ 重命名失败：标题不能为空或会话已被清理。");
+      } else {
+        await ctx.reply(`✅ 已重命名为："${finalTitle}"`);
+        try {
+          await ctx.api.editMessageReplyMarkup(
+            pending.listChatId,
+            pending.listMessageId,
+            {
+              reply_markup: {
+                inline_keyboard: buildSessionListKeyboard(session.getSessionList()),
+              },
+            }
+          );
+        } catch (error) {
+          console.debug("Failed to refresh session list keyboard:", error);
+        }
+      }
+      return;
+    }
   }
 
   // 2. Check for interrupt prefix

@@ -15,6 +15,7 @@ import {
   TELEGRAM_SAFE_LIMIT,
   STREAMING_THROTTLE_MS,
   BUTTON_LABEL_MAX_LENGTH,
+  INSTANCE_TMP,
 } from "../config";
 
 /**
@@ -48,8 +49,8 @@ export async function checkPendingAskUserRequests(
   const glob = new Bun.Glob("ask-user-*.json");
   let buttonsSent = false;
 
-  for await (const filename of glob.scan({ cwd: "/tmp", absolute: false })) {
-    const filepath = `/tmp/${filename}`;
+  for await (const filename of glob.scan({ cwd: INSTANCE_TMP, absolute: false })) {
+    const filepath = `${INSTANCE_TMP}/${filename}`;
     try {
       const file = Bun.file(filepath);
       const text = await file.text();
@@ -95,8 +96,8 @@ export async function checkPendingSendFileRequests(
   const glob = new Bun.Glob("send-file-*.json");
   let fileSent = false;
 
-  for await (const filename of glob.scan({ cwd: "/tmp", absolute: false })) {
-    const filepath = `/tmp/${filename}`;
+  for await (const filename of glob.scan({ cwd: INSTANCE_TMP, absolute: false })) {
+    const filepath = `${INSTANCE_TMP}/${filename}`;
     try {
       const file = Bun.file(filepath);
       const text = await file.text();
@@ -154,6 +155,7 @@ export class StreamingState {
   toolMessages: Message[] = []; // ephemeral tool status messages
   lastEditTimes = new Map<number, number>(); // segment_id -> last edit time
   lastContent = new Map<number, string>(); // segment_id -> last sent content
+  startTime: number = Date.now(); // track query start time for duration display
 }
 
 /**
@@ -283,7 +285,21 @@ export function createStatusCallback(
           state.lastEditTimes.set(segmentId, now);
         }
       } else if (statusType === "segment_end" && segmentId !== undefined) {
-        if (state.textMessages.has(segmentId) && content) {
+        if (!state.textMessages.has(segmentId) && content) {
+          // Short responses that never triggered a streaming update — send as new message
+          const formatted = formatWithinLimit(content);
+          try {
+            const msg = await ctx.reply(formatted, { parse_mode: "HTML" });
+            state.textMessages.set(segmentId, msg);
+          } catch {
+            try {
+              const msg = await ctx.reply(content);
+              state.textMessages.set(segmentId, msg);
+            } catch (plainError) {
+              console.debug("Failed to send short response:", plainError);
+            }
+          }
+        } else if (state.textMessages.has(segmentId) && content) {
           const msg = state.textMessages.get(segmentId)!;
           const formatted = convertMarkdownToHtml(content);
 
@@ -333,6 +349,29 @@ export function createStatusCallback(
             await ctx.api.deleteMessage(toolMsg.chat.id, toolMsg.message_id);
           } catch (error) {
             console.debug("Failed to delete tool message:", error);
+          }
+        }
+
+        // Add duration button to the last text message
+        if (state.textMessages.size > 0) {
+          const lastSegmentId = Math.max(...state.textMessages.keys());
+          const lastMsg = state.textMessages.get(lastSegmentId)!;
+          const elapsed = Math.round((Date.now() - state.startTime) / 1000);
+          const durStr = elapsed >= 60
+            ? `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`
+            : `${elapsed}s`;
+          const keyboard = new InlineKeyboard().text(
+            `⏱ 已完成 · 耗时 ${durStr}`,
+            "noop"
+          );
+          try {
+            await ctx.api.editMessageReplyMarkup(
+              lastMsg.chat.id,
+              lastMsg.message_id,
+              { reply_markup: keyboard }
+            );
+          } catch (error) {
+            console.debug("Failed to add duration button:", error);
           }
         }
       }

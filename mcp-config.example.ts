@@ -21,16 +21,20 @@ export const MCP_SERVERS: Record<
 > = {
   // Ask User - present options as Telegram inline keyboard buttons
   // Uncomment to enable interactive button prompts
+  // The BOT_TMP_DIR env tells the MCP server where to write request files
+  // so the bot picks them up from the correct instance directory.
   // "ask-user": {
   //   command: "bun",
-  //   args: ["run", `${REPO_ROOT}/ask_user_mcp/server.ts`]
+  //   args: ["run", `${REPO_ROOT}/ask_user_mcp/server.ts`],
+  //   env: { BOT_TMP_DIR: `/tmp/claude-telegram-${process.env.BOT_INSTANCE_ID || "default"}` }
   // },
 
   // Send File - send files (images, videos, audio, documents) back to the user
   // Uncomment to enable file delivery via Telegram
   // "send-file": {
   //   command: "bun",
-  //   args: ["run", `${REPO_ROOT}/send_file_mcp/server.ts`]
+  //   args: ["run", `${REPO_ROOT}/send_file_mcp/server.ts`],
+  //   env: { BOT_TMP_DIR: `/tmp/claude-telegram-${process.env.BOT_INSTANCE_ID || "default"}` }
   // },
 
   // Example: Typefully - draft and schedule social posts

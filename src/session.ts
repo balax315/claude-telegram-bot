@@ -79,6 +79,7 @@ const MAX_SESSIONS = 5;
 
 class ClaudeSession {
   sessionId: string | null = null;
+  sessionWorkingDir: string | null = null;
   lastActivity: Date | null = null;
   queryStarted: Date | null = null;
   currentTool: string | null = null;
@@ -210,8 +211,8 @@ class ClaudeSession {
 
     // Build SDK V1 options - supports all features
     const options: Options = {
-      model: "claude-sonnet-4-5",
-      cwd: WORKING_DIR,
+      model: process.env.ANTHROPIC_DEFAULT_SONNET_MODEL || "sonnet",
+      cwd: this.sessionWorkingDir || WORKING_DIR,
       settingSources: ["user", "project"],
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
@@ -237,6 +238,7 @@ class ClaudeSession {
     } else {
       console.log(`STARTING new Claude session (thinking=${thinkingLabel})`);
       this.sessionId = null;
+      this.sessionWorkingDir = null;
     }
 
     // Check if stop was requested during processing phase
@@ -468,6 +470,7 @@ class ClaudeSession {
     this.lastActivity = new Date();
     this.lastError = null;
     this.lastErrorTime = null;
+    this.saveSession();
 
     // If ask_user was triggered, return early - user will respond via button
     if (askUserTriggered) {
@@ -490,6 +493,7 @@ class ClaudeSession {
    */
   async kill(): Promise<void> {
     this.sessionId = null;
+    this.sessionWorkingDir = null;
     this.lastActivity = null;
     this.conversationTitle = null;
     console.log("Session cleared");
@@ -511,22 +515,28 @@ class ClaudeSession {
         session_id: this.sessionId,
         saved_at: new Date().toISOString(),
         working_dir: WORKING_DIR,
-        title: this.conversationTitle || "Sessione senza titolo",
+        title: this.conversationTitle || "无标题会话",
       };
 
-      // Remove any existing entry with same session_id (update in place)
+      // Remove any existing entry with same session_id (update in place, preserve pinned)
       const existingIndex = history.sessions.findIndex(
         (s) => s.session_id === this.sessionId
       );
       if (existingIndex !== -1) {
+        const wasPinned = history.sessions[existingIndex]!.pinned;
+        if (wasPinned) newSession.pinned = true;
         history.sessions[existingIndex] = newSession;
       } else {
         // Add new session at the beginning
         history.sessions.unshift(newSession);
       }
 
-      // Keep only the last MAX_SESSIONS
-      history.sessions = history.sessions.slice(0, MAX_SESSIONS);
+      // Keep pinned sessions + only the most recently active MAX_SESSIONS unpinned
+      const pinned = history.sessions.filter((s) => s.pinned);
+      const unpinned = history.sessions
+        .filter((s) => !s.pinned)
+        .sort((a, b) => (b.saved_at || "").localeCompare(a.saved_at || ""));
+      history.sessions = [...pinned, ...unpinned.slice(0, MAX_SESSIONS)];
 
       // Save
       Bun.write(SESSION_FILE, JSON.stringify(history, null, 2));
@@ -558,9 +568,8 @@ class ClaudeSession {
    */
   getSessionList(): SavedSession[] {
     const history = this.loadSessionHistory();
-    // Filter to only sessions for current working directory
     return history.sessions.filter(
-      (s) => !s.working_dir || s.working_dir === WORKING_DIR
+      (s) => !s.working_dir || s.working_dir === WORKING_DIR || s.working_dir.startsWith(WORKING_DIR + "/")
     );
   }
 
@@ -572,17 +581,18 @@ class ClaudeSession {
     const sessionData = history.sessions.find((s) => s.session_id === sessionId);
 
     if (!sessionData) {
-      return [false, "Sessione non trovata"];
+      return [false, "会话未找到"];
     }
 
-    if (sessionData.working_dir && sessionData.working_dir !== WORKING_DIR) {
+    if (sessionData.working_dir && sessionData.working_dir !== WORKING_DIR && !sessionData.working_dir.startsWith(WORKING_DIR + "/")) {
       return [
         false,
-        `Sessione per directory diversa: ${sessionData.working_dir}`,
+        `该会话属于其他目录: ${sessionData.working_dir}`,
       ];
     }
 
     this.sessionId = sessionData.session_id;
+    this.sessionWorkingDir = sessionData.working_dir || null;
     this.conversationTitle = sessionData.title;
     this.lastActivity = new Date();
 
@@ -592,8 +602,54 @@ class ClaudeSession {
 
     return [
       true,
-      `Ripresa sessione: "${sessionData.title}"`,
+      `已恢复会话: "${sessionData.title}"`,
     ];
+  }
+
+  /**
+   * Toggle pin status for a session.
+   */
+  pinSession(sessionId: string): [success: boolean, pinned: boolean, title: string] {
+    const history = this.loadSessionHistory();
+    const sessionData = history.sessions.find((s) => s.session_id === sessionId);
+    if (!sessionData) {
+      return [false, false, ""];
+    }
+
+    sessionData.pinned = !sessionData.pinned;
+    Bun.write(SESSION_FILE, JSON.stringify(history, null, 2));
+    return [true, sessionData.pinned, sessionData.title];
+  }
+
+  /**
+   * Rename a saved session's title.
+   * Returns [success, oldTitle, newTitle]. Trims input and caps at 60 chars.
+   */
+  renameSession(
+    sessionId: string,
+    newTitle: string
+  ): [success: boolean, oldTitle: string, newTitle: string] {
+    const history = this.loadSessionHistory();
+    const sessionData = history.sessions.find((s) => s.session_id === sessionId);
+    if (!sessionData) {
+      return [false, "", ""];
+    }
+
+    const oldTitle = sessionData.title;
+    const chars = [...newTitle.trim()];
+    const trimmed = chars.length > 60 ? chars.slice(0, 60).join("") : chars.join("");
+    if (!trimmed) {
+      return [false, oldTitle, ""];
+    }
+
+    sessionData.title = trimmed;
+    Bun.write(SESSION_FILE, JSON.stringify(history, null, 2));
+
+    if (this.sessionId === sessionId) {
+      this.conversationTitle = trimmed;
+    }
+
+    return [true, oldTitle, trimmed];
   }
 
   /**
@@ -602,7 +658,7 @@ class ClaudeSession {
   resumeLast(): [success: boolean, message: string] {
     const sessions = this.getSessionList();
     if (sessions.length === 0) {
-      return [false, "Nessuna sessione salvata"];
+      return [false, "没有已保存的会话"];
     }
 
     return this.resumeSession(sessions[0]!.session_id);

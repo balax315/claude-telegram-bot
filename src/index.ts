@@ -14,6 +14,9 @@ import {
   handleStop,
   handleStatus,
   handleResume,
+  handlePin,
+  handleRename,
+  handleCancel,
   handleRestart,
   handleRetry,
   handleText,
@@ -56,6 +59,9 @@ bot.command("new", handleNew);
 bot.command("stop", handleStop);
 bot.command("status", handleStatus);
 bot.command("resume", handleResume);
+bot.command("pin", handlePin);
+bot.command("rename", handleRename);
+bot.command("cancel", handleCancel);
 bot.command("restart", handleRestart);
 bot.command("retry", handleRetry);
 
@@ -125,7 +131,17 @@ if (existsSync(RESTART_FILE)) {
 }
 
 // Start with concurrent runner (commands work immediately)
-const runner = run(bot);
+// Fixed 5s retry so the bot survives network outages and recovers quickly
+const runner = run(bot, {
+  runner: {
+    retryInterval: 5000,
+  },
+});
+
+runner.task()?.then(() => {
+  console.error("Runner stopped unexpectedly");
+  process.exit(1);
+});
 
 // Graceful shutdown
 const stopRunner = () => {

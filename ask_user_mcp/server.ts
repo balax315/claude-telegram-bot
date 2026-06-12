@@ -92,7 +92,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     created_at: new Date().toISOString(),
   };
 
-  const requestFile = `/tmp/ask-user-${requestUuid}.json`;
+  const TMP_DIR = process.env.BOT_TMP_DIR || "/tmp";
+  const requestFile = `${TMP_DIR}/ask-user-${requestUuid}.json`;
   await Bun.write(requestFile, JSON.stringify(requestData, null, 2));
 
   return {
